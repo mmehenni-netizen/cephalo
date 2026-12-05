@@ -1,0 +1,304 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage[T1]{fontenc}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  urlcolor=blue,
+  citecolor=blue
+}
+
+\title{Cephalo Repository Technical Report}
+\author{ODF AI}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This report documents the Flutter application and repository materials outside
+\path{cerphalometry_landmarks/}. It covers application structure, local data
+storage, inference, patient and report workflows, RAG integration, platform
+hosts, tests, and research references. The excluded directory is a separate
+companion project and is not described here, except that the application has
+an optional local-service integration documented in the root README.
+\end{abstract}
+
+\section{Scope and repository inventory}
+
+The repository root contains a Flutter application, local assets, Dart tests,
+Python parity and compatibility utilities, and Flutter platform host
+projects. Generated build output and dependency caches are not source
+components and are not inventoried file by file. Three local PDF references
+are used by the thesis RAG workflow; this report does not reproduce their
+contents. The sanitized GitHub snapshot excludes those PDFs, local radiographs
+and parity fixtures, the nested companion project, and generated platform
+state. The corresponding files may remain in the developer's local checkout.
+
+\begin{longtable}{p{0.25\linewidth} p{0.65\linewidth}}
+\toprule
+\textbf{Path} & \textbf{Role} \\
+\midrule
+\endhead
+\path{lib/main.dart} & Initializes desktop SQLite, creates shared repositories
+and application state, and selects the AI Analysis, Reports, or Patients
+page. Settings and Help currently resolve to a placeholder page. \\
+\path{lib/core/constants/} & Application name, theme colors, text styles,
+assets, and analysis constants. \\
+\path{lib/core/database/} & SQLite lifecycle and migrations, database error
+mapping, application file storage, backup, settings persistence, and time/ID
+helpers. \\
+\path{lib/core/state/} & Shared repository container, navigation state, and
+cross-page selection state. \\
+\path{lib/core/widgets/} & Shared navigation, loading, empty, confirmation,
+and error widgets. \\
+\path{lib/features/ai_analysis/} & Radiograph selection and decoding,
+preprocessing, bundled ONNX inference, landmark and angle review, session
+comparison, deterministic analysis summaries, and a standalone thesis Q\&A
+widget/client that is not currently mounted in the main UI. \\
+\path{lib/features/patient_archive/} & Patient and session data models,
+SQLite repositories, patient directory and detail views, session history,
+and comparison UI. The folder also contains an implementation brief that is
+not imported by runtime code. \\
+\path{lib/features/reports/} & Report models and repository, report preview,
+demo reports, and local PDF generation. \\
+\path{assets/images/} & Application logo and a local demonstration
+radiograph; the radiograph is excluded from the sanitized GitHub snapshot. \\
+\path{assets/models/} & Three ONNX model assets declared by the Flutter
+manifest. \\
+\path{test/} & Database migration/repository tests, widget tests, parity tests
+for image preprocessing and landmark decoding, angle/comparison tests, and
+report export interaction tests. Local parity fixture binaries are excluded
+from the sanitized GitHub snapshot. \\
+\path{tool/parity/} & Development-only generator for Python reference fixtures
+used by the Dart parity tests. It uses Python reference code and does not run
+as part of the app. \\
+\path{transform/} & Python command wrappers, angle utilities, model
+benchmarking/audit utilities, tests, and a local model artifact. \\
+\path{android/}, \path{ios/}, \path{linux/}, \path{macos/},
+\path{web/}, \path{windows/} & Flutter host and runner projects for the
+listed platforms. Their presence does not imply full feature support on each
+target. \\
+\path{pubspec.yaml}, \path{pubspec.lock} & Flutter/Dart SDK constraint,
+dependencies, bundled assets, and resolved package versions. \\
+\path{README.md}, \path{analysis_options.yaml}, \path{.gitignore} &
+Developer setup, static-analysis configuration, and repository ignore rules. \\
+\path{docs/technical_report.tex} & This report and its embedded bibliography. \\
+\path{.idea/}, \path{odfai.iml}, \path{.metadata},
+\path{.flutter-plugins-dependencies} & IDE and Flutter project metadata; not
+application feature code. \\
+\path{flutter_01.png} & Root-level image file, separate from the Flutter
+assets declared in the manifest. \\
+\textit{Three root-level PDF references} & Local source documents used by the
+thesis RAG workflow. Their contents are not reproduced or uploaded. \\
+\bottomrule
+\end{longtable}
+
+\section{Application structure}
+
+\subsection{Startup and navigation}
+
+\path{lib/main.dart} initializes Flutter, configures the desktop SQLite FFI
+factory, opens the application database, and constructs the patient, session,
+report, and settings repositories. They are placed in a shared
+\path{AppState}, so page navigation does not recreate the repositories.
+Database startup failures are routed to explicit startup/error screens.
+
+The sidebar exposes AI Analysis, Reports, and Patients. The Settings and Help
+destinations currently display a placeholder. The Patients page is backed by
+the application state and SQLite repositories; individual patient/session
+details are opened through the shared navigation state.
+
+\subsection{Persistence and files}
+
+The database schema is applied through ordered SQLite migrations. The current
+schema has patient, session, measurement, finding, report, and application
+setting records, plus the patient-summary view. Foreign keys are enabled,
+WAL journaling and a busy timeout are configured, and the database is checked
+with \texttt{PRAGMA integrity\_check} after opening.
+
+Patient and session data are stored locally. Radiographs selected for a
+session are copied into the managed application-support file store using a
+patient/session directory layout; the database stores a relative path.
+Deleting a patient or session cascades the relational records and removes its
+managed files. Database backup support is implemented separately from the
+normal repository operations.
+
+The SQLite database is opened under the platform application-support
+directory as \path{odf_ai/odf_ai.db}. Generated report PDFs are written to the
+application-documents directory under \path{odf_ai_reports/}; the saved path
+is recorded for persisted reports. Demo report data is in memory only.
+
+\section{Cephalometric analysis}
+
+\subsection{Input and inference}
+
+The native app selects JPG/PNG radiographs using platform file pickers,
+decodes the source image, resizes it directly to the model frame, and applies
+the configured ImageNet normalization. The model input is a fixed
+\texttt{[1, 3, 768, 768]} float32 tensor. No padding is added by the standard
+preprocessing path. Inference is implemented in
+\path{lib/features/ai_analysis/data/cephalometry_service.dart} using the
+Flutter ONNX Runtime plugin; Python is not required at inference time.
+
+The model assets are listed in \path{pubspec.yaml}; the default is the
+29-landmark \texttt{md29b} model. Model identity, repository revision, and
+license metadata are declared in the analysis configuration. Model output is
+decoded into 29 named landmarks, mapped back to source-image coordinates,
+and can be reviewed in the AI Analysis UI. The service includes an automatic
+mirroring policy and rejects invalid geometry or model results with
+actionable errors.
+
+\subsection{Angles, calibration, and comparison}
+
+The application calculates the configured cephalometric angles SNA, SNB,
+ANB, FMA, IMPA, FMIA, and U1-SN. Each result carries its formula/input
+metadata, advisory reference range, and geometry warnings where applicable.
+Pixel-to-millimeter measurements require a calibration value; otherwise the
+application warns that spatial results remain in pixels. The configured
+reference ranges are not a diagnosis.
+
+The comparison workflow reuses landmark detection, aligns sessions on
+selected stable cranial-base landmarks, and reports point displacement and
+angle changes. When no calibration is available, distance results remain in
+pixels. Comparison and geometry behavior have parity tests against reference
+fixtures.
+
+\subsection{Research dataset boundary}
+
+The Aariz dataset is described in the cited papers as 1,000 lateral
+cephalograms from seven imaging devices, with expert labels for 29 landmarks
+and cervical vertebral maturation (CVM) stages
+\cite{aariz2023,cepha29challenge,aarizdataset}. These citations establish
+research context only. The Flutter app's bundled model path returns landmark
+coordinates and derived measurements; this repository does not implement a
+CVM-stage classifier or claim full-dataset validation.
+
+\section{Patient archive, reports, and RAG}
+
+\subsection{Patient and report workflows}
+
+The Patient Archive provides patient search and records, session details,
+measurements, findings, and source-image access. Report previews combine the
+patient, session, findings, and measurement data. PDF generation uses the
+\texttt{pdf} package and saves a local file; it does not itself open a
+platform Save As dialog or share the file.
+
+Demo reports are explicitly marked as demonstration data and are not backed
+by database records. They can be exported to PDF, but their output paths are
+not written to SQLite.
+
+\subsection{Two distinct assistant paths}
+
+\path{DartRagAgent} creates deterministic text summaries from already
+calculated angles, warnings, calibration, and comparison values. It is not a
+retrieval system and does not call an LLM.
+
+The standalone thesis Q\&A widget/client is not currently mounted in the main
+AI Analysis view. If wired in, it calls the local endpoint
+\url{http://127.0.0.1:8001/ask}, sending the user's question and displaying
+the answer, details, source/page information, and a confidence note. The
+service is configured for three project-local PDF references; one is
+identified as the Hazan--Maruani thesis \cite{ragthesis}. Its service and
+indexing implementation are outside this report's directory scope.
+
+\section{Platforms and operation}
+
+The code includes Windows, macOS, and Linux image-picker implementations.
+The web picker is a stub and the analysis service explicitly rejects web
+inference. SQLite is initialized using the desktop FFI factory. Although
+Android and iOS runner folders exist, the source does not establish that the
+full application workflow is supported on those platforms.
+
+For a Windows development run, install Flutter dependencies and launch the
+desktop target from the repository root:
+
+\begin{verbatim}
+flutter pub get
+flutter run -d windows
+\end{verbatim}
+
+The optional RAG Q\&A client requires its separate service and credentials;
+the root \path{README.md} links to its setup documentation. The widget is
+currently unmounted from the app's main page. Do not commit API credentials.
+The landmark inference path itself uses bundled ONNX assets and does not
+require a local HTTP inference service.
+
+\section{Validation and limitations}
+
+The repository contains Flutter tests for SQLite migrations and data
+operations, image decoding and preprocessing parity, landmark decoding,
+angle calculation, session comparison, and key widgets including report
+export. Development checks are:
+
+\begin{verbatim}
+flutter test
+flutter analyze
+\end{verbatim}
+
+Important limitations are:
+\begin{itemize}
+  \item The available ONNX models have fixed 768 x 768 input. A different
+  model shape requires a compatible exported/trained model, not just changing
+  the tensor dimensions.
+  \item Model landmarks and derived angles require professional review. The
+  application is not certified for diagnosis or treatment.
+  \item CVM labels in Aariz research data do not mean this application
+  performs CVM classification.
+  \item Web analysis and image selection are unavailable. Mobile platform
+  shells are present but full support is unverified.
+  \item Local PDF source documents and patient information should be handled
+  according to the project's privacy and data-retention requirements.
+\end{itemize}
+
+\section{References}
+
+\begin{thebibliography}{9}
+
+\bibitem{aariz2023}
+M. A. Khalid, K. Zulfiqar, U. Bashir, A. Shaheen, R. Iqbal, Z. Rizwan,
+G. Rizwan, and M. M. Fraz,
+\emph{Aariz: A Benchmark Dataset for Automatic Cephalometric Landmark
+Detection and CVM Stage Classification},
+arXiv:2302.07797, 2023.
+\url{https://arxiv.org/abs/2302.07797}.
+
+\bibitem{cepha29challenge}
+M. A. Khalid, K. Zulfiqar, U. Bashir, A. Shaheen, R. Iqbal, Z. Rizwan,
+G. Rizwan, and M. M. Fraz,
+\emph{CEPHA29: Automatic Cephalometric Landmark Detection Challenge 2023},
+arXiv:2212.04808, 2022.
+\url{https://arxiv.org/abs/2212.04808}.
+
+\bibitem{aarizdataset}
+M. A. Khalid et al.,
+\emph{Aariz Cephalometric Dataset},
+Figshare, DOI: \href{https://doi.org/10.6084/m9.figshare.27986417.v1}
+{10.6084/m9.figshare.27986417.v1}, 2025.
+
+\bibitem{cepha29github}
+Manwaarkhd,
+\emph{CEPHA29 Automatic Cephalometric Landmark Detection Challenge},
+GitHub repository.
+\url{https://github.com/manwaarkhd/CEPHA29}.
+
+\bibitem{ragthesis}
+\emph{Hazan--Maruani thesis}, project-provided local RAG source document.
+The application source identifies it as an indexed thesis PDF but does not
+provide a complete title page citation, publication year, or persistent URL.
+
+\bibitem{onnxmodel}
+MuhammadNabeelSh,
+\emph{Cephalometry Landmarks ONNX models},
+Hugging Face model repository, revision
+\texttt{00fd1d451281799b810d746510789f8387bad65f}.
+\url{https://huggingface.co/MuhammadNabeelSh/cephalometry-landmarks}.
+
+\end{thebibliography}
+
+\end{document}
