@@ -5,7 +5,7 @@ cephalometric analysis, longitudinal session comparison, and report export.
 It is a research and education tool, not a medical device or a substitute for
 professional clinical review.
 
-# 🎥 App Video Demo and Prototype
+# 🎥 App Video Demo and Prototype and technical docs
 
 **[Open the Google Drive folder](https://drive.google.com/drive/folders/1gyAQcYXdeG55oEM6entHmm_mzJUZKcRk?usp=drive_link)** to see the app video demo and prototype.
 
